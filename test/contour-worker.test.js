@@ -56,6 +56,11 @@ const root=path.resolve(__dirname,'..')
   })()
   const staticCount=await browser.evaluate('__frames')
   await browser.evaluate('__prefs.setItem("dsh-theme-endfield-contour-anim","1")')
+  /* A preference write alone touches no DOM, and the contour sync hook is woken by
+     body mutations (or by the settings page calling it directly). Wake it here the
+     same way contour-render.test.js does, so the restart does not depend on a late
+     boot mutation that a slow runner may already have missed. */
+  await browser.evaluate('document.body.appendChild(document.createElement("span"))')
   await browser.until('__frames>'+staticCount,400)
   // Visibility handler drops pending work and resumes on a fresh frame.
   await browser.evaluate('Object.defineProperty(document,"hidden",{configurable:true,value:true});document.dispatchEvent(new Event("visibilitychange"))')
