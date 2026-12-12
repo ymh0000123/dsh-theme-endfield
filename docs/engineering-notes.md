@@ -1241,3 +1241,23 @@ document.querySelector('style[data-plugin="dsh-theme-endfield"]').textContent.sl
 
 - **遮罩灰**：app 的遮罩 token 在深色档是黑 50%（浅色 24%），叠在 `#101110` 页面上只把内容压到中灰——实测遮罩下最亮的文字还有 rgb(118,118,116)，整片背景读作灰蒙蒙而不是压黑。修法是把确认框自己 root 里的 mask `::after` 钉到 `rgba(0,0,0,0.8)`，实测最亮内容掉到 rgb(47)，白条重新「浮」在近黑上。mask 元素本身是 hash 类名，无 hash 的抓手是「确认框 root 的直接 `aria-hidden` 子元素」（root 的孩子只有 mask + dialog）。作用域挂在 `:has(> [role='dialog'][class*='_confirmation'])` 上，其他弹窗与浅色档（保持原生 24%）不受影响。
 - **禁用胶囊灰**：app 的禁用画法是**元素级 `opacity: 0.4`**，主题原来也跟了一个 0.45——但这只胶囊骑在白条和黑遮罩两种底上，半透明黄叠白变浅卡其、叠黑变暗橄榄，一只按钮两截脏色，读作「灰」。修法是禁用态**整体不透明、按部件分别减淡**：底色烘死成「半透明黄叠白条」的等价色 `color-mix(in srgb, var(--edge-accent) 42%, #f5f5f0)`（上半截观感与旧 45% 透明完全一致），文字降到 `rgba(16,17,16,0.45)`，keyline 和 ◎ 盘用伪元素**自己的** `opacity: 0.35` 减淡，阴影去掉。两截从此同色，黄也不再变灰。
+
+### 样式表不能靠「插到队尾」——改成 adoptedStyleSheets（DSH 0.3.0-rc.1，2026-12-12）
+
+症状：0.3 下**冷启动只挂半套主题**——纸色、配色强调色、等高线背景都在，卡片底、边框、对话框、按钮却是宿主原样；对插件热重载一次全对，再重启又坏。0.2.x 上从未出现。
+
+探针在桌面端（`dsh-app://app/`）量到的三行数据把问题指到同一处：
+
+| 时刻 | `<head>` 里 `<style>` 数 | 主题样式表位置 | `--edge-paper` |
+|---|---|---|---|
+| 冷启动 `apply()` 当下 | 11 | 第 25 位 | 空 |
+| 冷启动 +2s（宿主样式到齐） | 249 | 第 25 位（共 264 个 head 子节点） | `#e8e8e2` |
+| 热重载（同页再求值） | 250 | 第 264 位（末位） | `#e8e8e2` |
+
+两种状态算出的令牌、`body` 背景、`[role='dialog']` 圆角完全相同，唯一差别是样式表在 `<head>` 里的位置。**根因是它排在了宿主 239 个 CSS module 样式表之前**：0.2 的 bundle 求值在宿主样式之后，天然位于队尾；0.3 的 client bundle 先于宿主 CSS 求值，`insertCss()` 的头一次 append 就落到了队首，同特异度时后写的宿主赢 → 用户看到「只上了一半」。热重载把同一份 CSS 重新 append 到队尾，所以「重载一下就好」。
+
+修法不是调顺序（插件无法保证自己在队尾），而是**换通道**：`insertCss()` 改为 `new CSSStyleSheet()` + `replaceSync()` 后 append 进 `document.adoptedStyleSheets`。Chromium 实测：先插 `<style>` 再 append 构造表，计算值取构造表；反过来先构造再 append 一个新 `<style>`，计算值仍是构造表——**构造表恒定排在所有 document `<style>` 之后**，「必须最后插入」这个前提被直接去掉。`<style>` 通道保留为回退（realm 无构造样式表、或 `adoptedStyleSheets` 赋值被拒）。
+
+配套两件事：`dropOwnSheets()` 同时清理两个通道（构造表用 `__dshThemeEndfield` 标记识别），HMR 换构建时是「替换」而不是「叠一张」；构造表在 `cssRules` 里不留注释，因此 build marker 另外挂在 `sheet.__dshThemeEndfieldBuildMarker` 上（样式表内那条注释照旧保留，供 devtools 与 `check.js` 使用）。
+
+回归判据：冷启动后 `getComputedStyle(document.body)` 的 `--edge-paper` 非空、`[role='dialog']` 圆角为 0、`adoptedStyleSheets` 里有一张带标记的表；再热重载一次，逐元素计算值必须与冷启动一致。`test/theme-sheet-refresh.test.js` 与 `test/approval-band-transform.test.js` 已改为从 adopted 通道取表。

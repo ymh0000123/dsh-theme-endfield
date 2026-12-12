@@ -6,7 +6,8 @@
  * Client 半部：
  *   1) theme.overrideTokens —— 覆盖主题令牌（亮/暗双色），映射终末地官网色板；
  *   2) insertCss —— 注入字体栈、强调色、直角化、去蓝、hover 反色等全局样式。
- *      （动态插件环境走 styles.insert；安装为独立 bundle 时直接注入 <style> 到 head。）
+ *      （动态插件环境走 styles.insert；安装为独立 bundle 时把样式表放进
+ *      document.adoptedStyleSheets —— 见该函数上方「WHERE THE SHEET HAS TO LIVE」。）
  *   3) 设置页「终末地主题设置」—— 设置项按四组分类（主题 / 背景 / 动画 / 娱乐），
  *      默认值 / 语义标记通过 DSH 的设置命名空间随 profile 落盘。DSH 0.1.7-rc.1 起
  *      走 client `ctx.configForms`（host index.js 导出的 volatile `Config`，命名空间
@@ -49,6 +50,59 @@ window.__ModuleLoader__.load({
    the stylesheet changes. */
 const SHEET_MARKER = 'endfield-build/2026-10-06-darker-dim'
 
+/* WHERE THE SHEET HAS TO LIVE.
+   The app ships its own CSS as ~240 <style> tags that the module loader appends to
+   <head> as each client module evaluates. A theme mounted early appends its own tag
+   BEFORE those, so every rule the theme and the app both declare at the same
+   specificity loses to the app: panel fills, card borders, dialog surfaces and
+   button chrome fall back to the stock look, while the parts the theme owns through
+   variables (paper colour, palette accents, the contour canvases) stay themed. On
+   DSH 0.3.0-rc.1 a cold boot reproduces exactly that — apply() ran with 11 style
+   tags in <head>, the theme's tag landed at index 25 of a final 264 — and a hot
+   reload "fixed" it only because the same CSS then landed last. 0.2 never showed
+   it because the bundle was evaluated after the app had styled itself.
+
+   FIX: install the CSS as a CONSTRUCTED sheet in `document.adoptedStyleSheets`.
+   Measured in Chromium: adopted sheets are ordered after every document <style>
+   regardless of insertion order, so a tag appended later still loses to them. That
+   removes "must be inserted last" from the contract, which no plugin can guarantee.
+   The <style> channel stays as the fallback for a realm without constructable
+   stylesheets, and the dynamic Cordis runner keeps its `styles.insert` channel. */
+const OWN_SHEET_FLAG = 'dsh-theme-endfield'
+
+function isOwnSheet(sheet) {
+  try { return !!sheet && sheet.__dshThemeEndfield === OWN_SHEET_FLAG } catch (e) { return false }
+}
+
+function makeConstructedSheet(css) {
+  try {
+    if (typeof CSSStyleSheet !== 'function') return null
+    const sheet = new CSSStyleSheet()
+    if (typeof sheet.replaceSync !== 'function') return null
+    sheet.replaceSync(css)
+    sheet.__dshThemeEndfield = OWN_SHEET_FLAG
+    /* The build marker used to ride in the sheet only as a CSS comment; a constructed
+       sheet keeps no comments in cssRules, so it also carries the marker as a plain
+       property. Same purpose: "which build is mounted" is readable from the console. */
+    sheet.__dshThemeEndfieldBuildMarker = SHEET_MARKER
+    return sheet
+  } catch (e) { return null }
+}
+
+/* Drop a theme sheet an earlier build left on the page, from either channel. A
+   stale swap must replace the sheet, never stack a second one. */
+function dropOwnSheets() {
+  try {
+    document.querySelectorAll('style[data-plugin="dsh-theme-endfield"]').forEach((old) => old.remove())
+  } catch (e) { /* no inspectable DOM (tests, non-browser host): nothing to clean */ }
+  try {
+    const list = document.adoptedStyleSheets
+    if (!list || typeof list.length !== 'number') return
+    const kept = Array.prototype.filter.call(list, (sheet) => !isOwnSheet(sheet))
+    if (kept.length !== list.length) document.adoptedStyleSheets = kept
+  } catch (e) { /* realm without adoptedStyleSheets */ }
+}
+
 function insertCss(css) {
   // Dynamic Cordis runner provides the `styles` global; standalone bundle does not.
   if (typeof styles !== 'undefined' && styles && typeof styles.insert === 'function') {
@@ -56,7 +110,19 @@ function insertCss(css) {
   }
   // Idempotency: the installed bundle can be applied more than once (boot loader +
   // cordis composition both mount it). Never stack duplicate theme stylesheets.
-  document.querySelectorAll('style[data-plugin="dsh-theme-endfield"]').forEach((old) => old.remove())
+  dropOwnSheets()
+  const sheet = makeConstructedSheet(css)
+  if (sheet !== null) {
+    try {
+      document.adoptedStyleSheets = [...Array.prototype.slice.call(document.adoptedStyleSheets || []), sheet]
+      return () => {
+        try {
+          document.adoptedStyleSheets = Array.prototype.slice.call(document.adoptedStyleSheets || [])
+            .filter((kept) => kept !== sheet)
+        } catch (e) { /* document already gone */ }
+      }
+    } catch (e) { /* assignment refused: use the tag instead */ }
+  }
   const el = document.createElement('style')
   el.setAttribute('data-plugin', 'dsh-theme-endfield')
   el.textContent = css
@@ -79,9 +145,7 @@ function apply(ctx) {    // Idempotency: the installed bundle can be applied mor
       // dispose: the old sheet is still mounted and the flag would freeze the tab
       // on the old CSS. Drop that stale sheet and fall through to a fresh apply.
       if (window.__dshThemeEndfieldBuild === SHEET_MARKER) return
-      try {
-        document.querySelectorAll('style[data-plugin="dsh-theme-endfield"]').forEach((old) => old.remove())
-      } catch (e) { /* no inspectable DOM (tests, non-browser host): nothing to clean */ }
+      try { dropOwnSheets() } catch (e) { /* no inspectable DOM (tests, non-browser host): nothing to clean */ }
     }
     // Claim the flag only once the theme service is actually there: a boot order where
     // it is still missing must not lock the flag in place and kill every later apply.

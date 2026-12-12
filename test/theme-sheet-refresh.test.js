@@ -42,9 +42,13 @@ console.log('PASS: marker wiring', MARKER)
   const browser = await launch()
   try {
     await boot(browser, ROOT)
-    const SHEETS = 'document.querySelectorAll(\'style[data-plugin="dsh-theme-endfield"]\')'
+    /* The mounted sheet lives in document.adoptedStyleSheets (see insertCss): a
+       constructed sheet is ordered after every document <style>, so an early mount
+       cannot be out-cascaded. The <style> channel is now only the fallback. */
+    const SHEETS = 'Array.prototype.slice.call(document.adoptedStyleSheets || [])'
+      + '.filter((s) => s.__dshThemeEndfield === "dsh-theme-endfield")'
     const count = () => browser.evaluate(SHEETS + '.length')
-    const carriesMarker = () => browser.evaluate(SHEETS + '[0].textContent.includes(' + JSON.stringify(MARKER) + ')')
+    const carriesMarker = () => browser.evaluate(SHEETS + '[0].__dshThemeEndfieldBuildMarker === ' + JSON.stringify(MARKER))
     const sameSheet = () => browser.evaluate('window.__sheetRef === ' + SHEETS + '[0]')
     // Re-enter apply() exactly the way the loader does: a fresh factory call on the
     // already-evaluated module, i.e. the same code in the same page.

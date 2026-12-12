@@ -210,7 +210,9 @@ body{--dsw-alias-bg-base:#e8e8e2;--dsw-alias-bg-layer-1:#f2f2ec;--dsw-alias-labe
        the moment a panel exists" claim is only half true (it would leave the
        containing block around until the next navigation). */
     const toggle = await browser.evaluate(`(() => {
-      const sheet = document.querySelector('style[data-plugin="dsh-theme-endfield"]').sheet
+      const sheet = Array.prototype.slice.call(document.adoptedStyleSheets || [])
+        .filter((s) => s.__dshThemeEndfield === 'dsh-theme-endfield')[0]
+        || document.querySelector('style[data-plugin="dsh-theme-endfield"]').sheet
       const rules = [...sheet.cssRules]
       const index = rules.findIndex((r) => r.style && r.style.willChange === 'auto'
         && (r.selectorText || '').indexOf('data-approval-key') >= 0)
