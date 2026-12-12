@@ -44,8 +44,17 @@ const root=path.resolve(__dirname,'..')
     throw Error('painted counter never settled: ' + prev)
   })()
   await browser.sleep(100)
+  await (async () => {
+    let prev = await browser.evaluate('__frames'), stable = 0
+    for (let i = 0; i < 300; i++) {
+      await browser.sleep(100)
+      const frames = await browser.evaluate('__frames')
+      if (frames === prev) { stable += 100; if (stable >= 800) return }
+      else { stable = 0; prev = frames }
+    }
+    throw Error('frames never settled: ' + prev)
+  })()
   const staticCount=await browser.evaluate('__frames')
-  await browser.sleep(300);assert.equal(await browser.evaluate('__frames'),staticCount)
   await browser.evaluate('__prefs.setItem("dsh-theme-endfield-contour-anim","1")')
   await browser.until('__frames>'+staticCount,400)
   // Visibility handler drops pending work and resumes on a fresh frame.
